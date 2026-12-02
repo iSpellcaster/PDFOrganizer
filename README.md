@@ -58,6 +58,25 @@ You can also drag PDFs from the grid onto a tag in the sidebar.
 
 Ratings and cover choices are keyed by a fingerprint of the file's content, so they survive renaming or moving a file within the library's folders.
 
+## Signing and notarization
+
+`scripts/build-app.sh` signs the app with the first **Developer ID Application** certificate in your keychain (hardened runtime, secure timestamp). Without such a certificate it signs ad hoc, which is fine on your own Mac. A Developer ID signature also lets macOS remember folder permissions across rebuilds.
+
+To give the app to others without Gatekeeper warnings, notarize it:
+
+1. One-time: create an app-specific password at appleid.apple.com (Sign-In and Security → App-Specific Passwords), then store the credentials in your keychain:
+   ```bash
+   xcrun notarytool store-credentials "notary" --apple-id you@example.com --team-id YOURTEAMID
+   ```
+   (Paste the app-specific password when asked. Your team ID is the code in parentheses in the certificate name.)
+2. Build, sign, notarize and staple:
+   ```bash
+   ./scripts/build-app.sh --notarize
+   ```
+   The result is `build/PDF Organizer.zip`, ready to share.
+
+Override the certificate with `SIGN_IDENTITY="…"` or the credential profile name with `NOTARY_PROFILE=…`.
+
 ## App icon
 
 `Resources/AppIcon.svg` is the source; `AppIcon.icns` and `AppIcon.png` (1024 px) are rendered from it. `scripts/build-app.sh` puts the icon into the app. If the Dock still shows an old icon, run `killall Dock`.
