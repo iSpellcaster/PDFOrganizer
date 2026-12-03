@@ -82,6 +82,14 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                LibraryMenu()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                Divider()
+            }
+        }
         .confirmationDialog(
             "Delete the tag “\(model.pendingTagDeletion?.name ?? "")”?",
             isPresented: Binding(
@@ -94,6 +102,39 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) {}
         } message: { tag in
             Text("The tag is removed from \(tag.count) PDF\(tag.count == 1 ? "" : "s") (also in Finder) and from any smart views that use it. The PDFs themselves are not deleted.")
+        }
+    }
+}
+
+/// Library switcher at the top of the sidebar.
+struct LibraryMenu: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Picker("Library", selection: $model.currentLibraryID) {
+                ForEach(model.libraries) { library in
+                    Text(library.name).tag(Optional(library.id))
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity)
+            .help("Switch library")
+
+            Menu {
+                Button("New Library…") { model.activeSheet = .newLibrary }
+                Button("Edit Library…") {
+                    if let id = model.currentLibraryID { model.activeSheet = .editLibrary(id) }
+                }
+                .disabled(model.currentLibraryID == nil)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("New or edit library")
         }
     }
 }

@@ -113,9 +113,6 @@ struct LibraryGridView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            LibraryMenu()
-        }
         ToolbarItemGroup(placement: .primaryAction) {
             Slider(value: $coverWidth, in: 90...260) { Text("Cover Size") }
                 .frame(width: 110)
@@ -150,37 +147,6 @@ struct LibraryGridView: View {
             }
             .help("Rescan library folders (⌘R)")
         }
-    }
-}
-
-struct LibraryMenu: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        Menu {
-            ForEach(model.libraries) { library in
-                Button {
-                    model.currentLibraryID = library.id
-                } label: {
-                    if library.id == model.currentLibraryID {
-                        Label(library.name, systemImage: "checkmark")
-                    } else {
-                        Text(library.name)
-                    }
-                }
-            }
-            Divider()
-            Button("New Library…") { model.activeSheet = .newLibrary }
-            Button("Edit Library…") {
-                if let id = model.currentLibraryID { model.activeSheet = .editLibrary(id) }
-            }
-            .disabled(model.currentLibraryID == nil)
-        } label: {
-            Label(model.currentLibrary?.name ?? "Library", systemImage: "books.vertical")
-                .labelStyle(.titleAndIcon)
-        }
-        .fixedSize()
-        .help("Switch library")
     }
 }
 

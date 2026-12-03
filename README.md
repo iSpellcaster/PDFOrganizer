@@ -73,7 +73,11 @@ To give the app to others without Gatekeeper warnings, notarize it:
    ```bash
    ./scripts/build-app.sh --notarize
    ```
-   The result is `build/PDF Organizer.zip`, ready to share.
+   This notarizes and staples the app, then puts it into a signed and notarized disk image with an "Applications" shortcut (drag to install). Results, ready to share:
+   - `build/PDF Organizer.dmg`: recommended; arrives intact however it's sent
+   - `build/PDF Organizer.zip`: zip without macOS metadata, so any unzip tool extracts it correctly
+
+   Two notarization rounds (app, then disk image) take a few minutes each.
 
 Override the certificate with `SIGN_IDENTITY="…"` or the credential profile name with `NOTARY_PROFILE=…`.
 
