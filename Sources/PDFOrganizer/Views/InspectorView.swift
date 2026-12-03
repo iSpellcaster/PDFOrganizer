@@ -104,15 +104,19 @@ struct SingleDocumentInspector: View {
                         label: "ISBN",
                         value: doc.isbn,
                         placeholder: doc.identifiersChecked ? "None found" : "Detecting…",
-                        link: doc.isbn.flatMap { URL(string: "https://openlibrary.org/isbn/\($0)") },
+                        linkFor: { text in
+                            IdentifierExtractor.normalizeISBN(text)
+                                .flatMap { URL(string: "https://openlibrary.org/isbn/\($0)") }
+                        },
                         linkHelp: "Show this ISBN on Open Library"
                     ) { model.setISBN($0, for: doc) }
                     IdentifierField(
                         label: "DOI",
                         value: doc.doi,
                         placeholder: doc.identifiersChecked ? "None found" : "Detecting…",
-                        link: doc.doi.flatMap { doi in
-                            doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+                        linkFor: { text in
+                            IdentifierExtractor.normalizeDOI(text)
+                                .flatMap { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) }
                                 .flatMap { URL(string: "https://doi.org/\($0)") }
                         },
                         linkHelp: "Open this DOI (doi.org)"
@@ -187,6 +191,15 @@ struct EditInfoSheet: View {
     @State private var yearText = ""
     @State private var errorText: String?
     @State private var isSaving = false
+    @State private var isLookingUp = false
+    @State private var lookupNote: String?
+
+    private var canAutofill: Bool { doc.isbn != nil || doc.doi != nil }
+
+    /// "DOI 10.1038/… and ISBN 978…" for the button's help text.
+    private var identifierDescription: String {
+        [doc.doi.map { "DOI \($0)" }, doc.isbn.map { "ISBN \($0)" }].compactMap { $0 }.joined(separator: " and ")
+    }
 
     private static let maxYear = Calendar.current.component(.year, from: Date()) + 1
 
@@ -200,7 +213,27 @@ struct EditInfoSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Edit Info").font(.headline)
+            HStack {
+                Text("Edit Info").font(.headline)
+                Spacer()
+                if canAutofill {
+                    if isLookingUp {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button(action: autofill) {
+                        Label("Autofill", systemImage: "wand.and.stars")
+                    }
+                    .disabled(isLookingUp || isSaving)
+                    .help("Look up \(identifierDescription) online and fill in title, author(s) and year")
+                }
+            }
+
+            if let lookupNote {
+                Text(lookupNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
                 GridRow {
@@ -225,7 +258,7 @@ struct EditInfoSheet: View {
                 }
             }
             .textFieldStyle(.roundedBorder)
-            .disabled(isSaving)
+            .disabled(isSaving || isLookingUp)
 
             Text("Title and author are saved into the PDF file itself, so other apps (e.g. Preview) see them too. PDFs have no standard field for the publication year, so the year is stored in this library.")
                 .font(.caption)
@@ -250,7 +283,7 @@ struct EditInfoSheet: View {
                     .disabled(isSaving)
                 Button("OK", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isSaving || parsedYear == nil)
+                    .disabled(isSaving || isLookingUp || parsedYear == nil)
             }
         }
         .padding(20)
@@ -260,6 +293,38 @@ struct EditInfoSheet: View {
             title = doc.displayTitle
             author = doc.author ?? ""
             yearText = doc.year.map(String.init) ?? ""
+        }
+    }
+
+    /// Looks up the DOI/ISBN online and puts the results into the fields (nothing is saved yet).
+    /// Fields for which nothing was found keep their current value.
+    private func autofill() {
+        isLookingUp = true
+        errorText = nil
+        lookupNote = nil
+        let isbn = doc.isbn
+        let doi = doc.doi
+        Task { @MainActor in
+            do {
+                let info = try await MetadataLookup.lookup(isbn: isbn, doi: doi)
+                var filled: [String] = []
+                if let foundTitle = info.title {
+                    title = foundTitle
+                    filled.append("title")
+                }
+                if !info.authors.isEmpty {
+                    author = info.authors.joined(separator: "; ")
+                    filled.append(info.authors.count == 1 ? "author" : "authors")
+                }
+                if let foundYear = info.year {
+                    yearText = String(foundYear)
+                    filled.append("year")
+                }
+                lookupNote = "Filled in \(filled.joined(separator: ", ")) from \(info.source). Check the fields, then click OK to save."
+            } catch {
+                errorText = error.localizedDescription
+            }
+            isLookingUp = false
         }
     }
 
@@ -334,12 +399,13 @@ struct RenameFileSheet: View {
     }
 }
 
-/// Editable ISBN / DOI row. Return or clicking elsewhere saves, Esc cancels.
+/// Editable ISBN / DOI row. Return, clicking elsewhere or clicking the ↗ button saves; Esc cancels.
 struct IdentifierField: View {
     let label: String
     let value: String?
     let placeholder: String
-    let link: URL?
+    /// Builds the lookup URL from the text in the field (nil if it isn't a valid ISBN/DOI).
+    let linkFor: (String) -> URL?
     let linkHelp: String
     let onCommit: (String) -> Bool
 
@@ -355,15 +421,13 @@ struct IdentifierField: View {
             TextField(placeholder, text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
-                .onSubmit(commit)
+                .onSubmit { commit() }
                 .onExitCommand {
                     text = value ?? ""
                     isFocused = false
                 }
-            if let link {
-                Button {
-                    NSWorkspace.shared.open(link)
-                } label: {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button(action: openLink) {
                     Image(systemName: "arrow.up.right.square")
                 }
                 .buttonStyle(.borderless)
@@ -377,10 +441,22 @@ struct IdentifierField: View {
         }
     }
 
-    private func commit() {
+    /// Saves the field and returns false if the entered value was rejected.
+    @discardableResult
+    private func commit() -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != (value ?? "") else { return }
-        if !onCommit(trimmed) { text = value ?? "" }
+        guard trimmed != (value ?? "") else { return true }
+        if onCommit(trimmed) { return true }
+        text = value ?? ""
+        return false
+    }
+
+    /// The ↗ button: save what's in the field first (as if it lost focus), then open the link
+    /// for exactly that value. Nothing opens if the value was rejected.
+    private func openLink() {
+        let entered = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard commit(), let url = linkFor(entered) else { return }
+        NSWorkspace.shared.open(url)
     }
 }
 
