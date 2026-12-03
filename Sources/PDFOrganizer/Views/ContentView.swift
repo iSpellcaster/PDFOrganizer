@@ -83,6 +83,10 @@ struct ContentView: View {
             RenameTagSheet(oldName: tag)
         case .newTag:
             NewTagSheet()
+        case .renameFile(let id):
+            if let doc = model.document(id) {
+                RenameFileSheet(doc: doc)
+            }
         }
     }
 }

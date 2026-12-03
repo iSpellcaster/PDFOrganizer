@@ -242,6 +242,7 @@ struct DocumentContextMenu: View {
         }
         Button("Quick Look") { model.showQuickLook(model.targets(for: doc)) }
         Button("Show in Finder") { model.reveal(model.targets(for: doc)) }
+        Button("Rename…") { model.activeSheet = .renameFile(doc.id) }
         Divider()
         Button("Edit Tags…") {
             _ = model.targets(for: doc)

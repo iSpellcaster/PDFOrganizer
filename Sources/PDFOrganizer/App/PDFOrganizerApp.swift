@@ -55,6 +55,10 @@ struct AppCommands: Commands {
             Button("Show in Finder") { model.reveal(model.selectedDocuments) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(model.selection.isEmpty)
+            Button("Rename…") {
+                if let doc = model.selectedDocuments.first { model.activeSheet = .renameFile(doc.id) }
+            }
+            .disabled(model.selection.count != 1)
 
             Divider()
 

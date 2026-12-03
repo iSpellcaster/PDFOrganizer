@@ -83,6 +83,59 @@ final class LibraryDatabase: @unchecked Sendable {
             sortOrder INTEGER NOT NULL DEFAULT 0
         );
         """)
+
+        // Columns added after the first version: add them to existing databases.
+        let docMetaColumns = Set(try db.query("PRAGMA table_info(docMeta)").compactMap { $0.string("name") })
+        if !docMetaColumns.contains("isbn") {
+            try db.execute("ALTER TABLE docMeta ADD COLUMN isbn TEXT")
+        }
+        if !docMetaColumns.contains("doi") {
+            try db.execute("ALTER TABLE docMeta ADD COLUMN doi TEXT")
+        }
+        if !docMetaColumns.contains("identifiersChecked") {
+            try db.execute("ALTER TABLE docMeta ADD COLUMN identifiersChecked INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    // MARK: - ISBN / DOI
+    // Stored in docMeta (keyed by content), so they survive renames and moves.
+    // An empty string means "cleared by the user": automatic detection never overwrites it.
+
+    func documentsNeedingIdentifiers() throws -> [(fileKey: String, path: String)] {
+        try db.query("""
+        SELECT d.fileKey, MIN(d.path) AS path FROM document d
+        JOIN docMeta m ON m.fileKey = d.fileKey
+        WHERE m.identifiersChecked = 0
+        GROUP BY d.fileKey
+        """).compactMap { row in
+            guard let key = row.string("fileKey"), let path = row.string("path") else { return nil }
+            return (key, path)
+        }
+    }
+
+    /// Result of automatic detection: fills only fields that are still empty.
+    func storeDetectedIdentifiers(_ ids: PDFIdentifiers, fileKey: String) throws {
+        try db.run("""
+        UPDATE docMeta SET isbn = COALESCE(isbn, ?), doi = COALESCE(doi, ?), identifiersChecked = 1
+        WHERE fileKey = ?
+        """, [optional(ids.isbn), optional(ids.doi), .text(fileKey)])
+    }
+
+    /// "Detect Again": replaces fields for which something was found, keeps the others.
+    func replaceIdentifiers(_ ids: PDFIdentifiers, fileKey: String) throws {
+        try db.run("""
+        UPDATE docMeta SET isbn = COALESCE(?, isbn), doi = COALESCE(?, doi), identifiersChecked = 1
+        WHERE fileKey = ?
+        """, [optional(ids.isbn), optional(ids.doi), .text(fileKey)])
+    }
+
+    /// Value typed by the user ("" = cleared).
+    func setISBN(_ isbn: String, fileKey: String) throws {
+        try db.run("UPDATE docMeta SET isbn = ?, identifiersChecked = 1 WHERE fileKey = ?", [.text(isbn), .text(fileKey)])
+    }
+
+    func setDOI(_ doi: String, fileKey: String) throws {
+        try db.run("UPDATE docMeta SET doi = ?, identifiersChecked = 1 WHERE fileKey = ?", [.text(doi), .text(fileKey)])
     }
 
     // MARK: - Scanning
@@ -181,7 +234,8 @@ final class LibraryDatabase: @unchecked Sendable {
     func fetchDocuments(_ query: DocumentQuery) throws -> [Document] {
         var columns = """
         SELECT d.id, d.fileKey, d.path, d.filename, d.title, d.author, d.pageCount, d.fileSize,
-               COALESCE(m.addedAt, 0) AS addedAt, COALESCE(m.rating, 0) AS rating, COALESCE(m.coverPage, 0) AS coverPage
+               COALESCE(m.addedAt, 0) AS addedAt, COALESCE(m.rating, 0) AS rating, COALESCE(m.coverPage, 0) AS coverPage,
+               m.isbn AS isbn, m.doi AS doi, COALESCE(m.identifiersChecked, 0) AS identifiersChecked
         """
         var from = " FROM document d LEFT JOIN docMeta m ON m.fileKey = d.fileKey"
         var conditions: [String] = []
@@ -235,7 +289,10 @@ final class LibraryDatabase: @unchecked Sendable {
                 rating: Int(row.int("rating")),
                 coverPage: Int(row.int("coverPage")),
                 tags: tags[id] ?? [],
-                snippet: row.string("snippet")
+                snippet: row.string("snippet"),
+                isbn: row.string("isbn").flatMap { $0.isEmpty ? nil : $0 },
+                doi: row.string("doi").flatMap { $0.isEmpty ? nil : $0 },
+                identifiersChecked: row.int("identifiersChecked") != 0
             )
         }
     }

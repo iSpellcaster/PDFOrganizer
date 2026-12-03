@@ -45,6 +45,11 @@ struct Document: Identifiable, Hashable {
     var tags: [String]
     /// Full-text search excerpt; match is wrapped in \u{2} … \u{3}.
     var snippet: String?
+    /// ISBN-13 (digits only), detected or entered by the user.
+    var isbn: String? = nil
+    var doi: String? = nil
+    /// Whether automatic ISBN/DOI detection has run for this file.
+    var identifiersChecked = false
 
     var url: URL { URL(fileURLWithPath: path) }
 
@@ -130,6 +135,7 @@ enum ActiveSheet: Identifiable {
     case coverPicker(Int64)
     case renameTag(String)
     case newTag
+    case renameFile(Int64)
 
     var id: String {
         switch self {
@@ -141,6 +147,7 @@ enum ActiveSheet: Identifiable {
         case .coverPicker(let id): return "coverPicker-\(id)"
         case .renameTag(let tag): return "renameTag-\(tag)"
         case .newTag: return "newTag"
+        case .renameFile(let id): return "renameFile-\(id)"
         }
     }
 }

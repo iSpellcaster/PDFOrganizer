@@ -162,6 +162,20 @@ enum Scanner {
         }
     }
 
+    /// Detects ISBN/DOI for files not checked yet (new files, and every file of libraries
+    /// created before this feature existed). Never overwrites values the user entered.
+    static func detectIdentifiers(db: LibraryDatabase, report: Report) throws {
+        let pending = try db.documentsNeedingIdentifiers()
+        for (index, item) in pending.enumerated() {
+            try Task.checkCancellation()
+            if index % 5 == 0 {
+                report("Detecting ISBN/DOI \(index + 1) of \(pending.count)", index > 0 && index % 50 == 0)
+            }
+            let ids = autoreleasepool { IdentifierExtractor.extract(from: URL(fileURLWithPath: item.path)) }
+            try db.storeDetectedIdentifiers(ids, fileKey: item.fileKey)
+        }
+    }
+
     /// Adds subfolder tags to every PDF already in the library (used when the setting is switched on).
     /// Only adds tags, never removes any.
     static func applyFolderTags(folders: [String], depth: Int, db: LibraryDatabase, report: Report) throws {

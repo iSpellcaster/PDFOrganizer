@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct InspectorView: View {
@@ -79,6 +80,37 @@ struct SingleDocumentInspector: View {
                     TagInput(allTags: model.allTagNames, exclude: Set(doc.tags)) { model.addTags($0, to: [doc]) }
                 }
 
+                inspectorSection("Identifiers") {
+                    IdentifierField(
+                        label: "ISBN",
+                        value: doc.isbn,
+                        placeholder: doc.identifiersChecked ? "None found" : "Detecting…",
+                        link: doc.isbn.flatMap { URL(string: "https://openlibrary.org/isbn/\($0)") },
+                        linkHelp: "Show this ISBN on Open Library"
+                    ) { model.setISBN($0, for: doc) }
+                    IdentifierField(
+                        label: "DOI",
+                        value: doc.doi,
+                        placeholder: doc.identifiersChecked ? "None found" : "Detecting…",
+                        link: doc.doi.flatMap { doi in
+                            doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+                                .flatMap { URL(string: "https://doi.org/\($0)") }
+                        },
+                        linkHelp: "Open this DOI (doi.org)"
+                    ) { model.setDOI($0, for: doc) }
+                    HStack {
+                        if doc.identifiersChecked && doc.isbn == nil && doc.doi == nil {
+                            Text("No ISBN or DOI found in this PDF's text.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Detect Again") { model.redetectIdentifiers(for: doc) }
+                            .controlSize(.small)
+                            .help("Search the PDF for an ISBN and DOI again")
+                    }
+                }
+
                 if !model.searchText.isEmpty, let snippet = doc.snippet, !snippet.isEmpty {
                     inspectorSection("Match") {
                         snippetText(snippet).font(.callout).foregroundColor(.secondary)
@@ -86,7 +118,15 @@ struct SingleDocumentInspector: View {
                 }
 
                 inspectorSection("File") {
-                    FileNameField(doc: doc)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(doc.filename)
+                            .textSelection(.enabled)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("Rename…") { model.activeSheet = .renameFile(doc.id) }
+                            .controlSize(.small)
+                            .help("Rename the file on disk")
+                    }
                     Text(model.libraryRelativeName(of: (doc.path as NSString).deletingLastPathComponent))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -117,33 +157,100 @@ struct SingleDocumentInspector: View {
     }
 }
 
-/// Editable file name. Return or clicking elsewhere renames, Esc cancels.
-struct FileNameField: View {
+/// Rename dialog for a PDF file, used by the detail panel, the thumbnail context menu
+/// and the Document menu. The extension is kept; errors are shown inside the dialog.
+struct RenameFileSheet: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     let doc: Document
+    @State private var name = ""
+    @State private var errorText: String?
+
+    private var fileExtension: String { (doc.filename as NSString).pathExtension }
+    private var baseName: String { (doc.filename as NSString).deletingPathExtension }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Rename “\(doc.filename)”")
+                .font(.headline)
+                .lineLimit(2)
+            HStack(spacing: 3) {
+                TextField("File name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                if !fileExtension.isEmpty {
+                    Text("." + fileExtension).foregroundStyle(.secondary)
+                }
+            }
+            if let errorText {
+                Text(errorText)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Tags, rating, cover and ISBN/DOI stay with the file.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Rename") {
+                    if let message = model.rename(doc, to: trimmedName) {
+                        errorText = message
+                    } else {
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(trimmedName.isEmpty || trimmedName == baseName)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .onAppear { name = baseName }
+        .onChange(of: name) { _ in errorText = nil }
+    }
+}
+
+/// Editable ISBN / DOI row. Return or clicking elsewhere saves, Esc cancels.
+struct IdentifierField: View {
+    let label: String
+    let value: String?
+    let placeholder: String
+    let link: URL?
+    let linkHelp: String
+    let onCommit: (String) -> Bool
+
     @State private var text = ""
     @FocusState private var isFocused: Bool
 
-    private var baseName: String { (doc.filename as NSString).deletingPathExtension }
-    private var fileExtension: String { (doc.filename as NSString).pathExtension }
-
     var body: some View {
-        HStack(spacing: 3) {
-            TextField("File name", text: $text)
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .leading)
+            TextField(placeholder, text: $text)
                 .textFieldStyle(.roundedBorder)
                 .focused($isFocused)
                 .onSubmit(commit)
                 .onExitCommand {
-                    text = baseName
+                    text = value ?? ""
                     isFocused = false
                 }
-            if !fileExtension.isEmpty {
-                Text("." + fileExtension).foregroundStyle(.secondary)
+            if let link {
+                Button {
+                    NSWorkspace.shared.open(link)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .buttonStyle(.borderless)
+                .help(linkHelp)
             }
         }
-        .help("Edit to rename the file. Return to confirm, Esc to cancel.")
-        .onAppear { text = baseName }
-        .onChange(of: doc.filename) { _ in text = baseName }
+        .onAppear { text = value ?? "" }
+        .onChange(of: value) { newValue in text = newValue ?? "" }
         .onChange(of: isFocused) { focused in
             if !focused { commit() }
         }
@@ -151,11 +258,8 @@ struct FileNameField: View {
 
     private func commit() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != baseName else {
-            text = baseName
-            return
-        }
-        if !model.rename(doc, to: trimmed) { text = baseName }
+        guard trimmed != (value ?? "") else { return }
+        if !onCommit(trimmed) { text = value ?? "" }
     }
 }
 

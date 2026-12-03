@@ -179,6 +179,7 @@ final class AppModel: ObservableObject {
                 }
                 await model.scanFinished(generation: generation)
                 try Scanner.indexText(db: db, report: report)
+                try Scanner.detectIdentifiers(db: db, report: report)
                 await model.indexingFinished(generation: generation)
             } catch is CancellationError {
             } catch {
@@ -213,7 +214,7 @@ final class AppModel: ObservableObject {
     private func indexingFinished(generation: Int) {
         guard generation == scanGeneration else { return }
         scanStatus = nil
-        if !searchText.isEmpty { reload() }
+        reload()   // shows new search matches and detected ISBNs/DOIs
     }
 
     private func scanFailed(_ error: Error, generation: Int) {
@@ -504,39 +505,87 @@ final class AppModel: ObservableObject {
 
     // MARK: - Renaming
 
-    /// Renames the file on disk (same folder, same extension). Returns false if it failed.
-    @discardableResult
-    func rename(_ doc: Document, to newName: String) -> Bool {
-        guard let db else { return false }
+    /// Renames the file on disk (same folder, same extension).
+    /// Returns nil on success, otherwise a message for the rename dialog.
+    func rename(_ doc: Document, to newName: String) -> String? {
+        guard let db else { return "No library is open." }
         var base = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         let ext = (doc.filename as NSString).pathExtension
         if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) {
             base = String(base.dropLast(ext.count + 1))
         }
-        guard !base.isEmpty else { return false }
+        guard !base.isEmpty else { return "Please enter a name." }
         guard !base.contains("/"), !base.contains(":"), !base.hasPrefix(".") else {
-            errorMessage = "A file name can't contain “/” or “:” and can't start with a dot."
-            return false
+            return "A file name can't contain “/” or “:” and can't start with a dot."
         }
 
         let newFilename = ext.isEmpty ? base : base + "." + ext
-        guard newFilename != doc.filename else { return true }
+        guard newFilename != doc.filename else { return nil }
         let destination = doc.url.deletingLastPathComponent().appendingPathComponent(newFilename)
         let isCaseOnlyChange = destination.path.lowercased() == doc.path.lowercased()
         if !isCaseOnlyChange && FileManager.default.fileExists(atPath: destination.path) {
-            errorMessage = "A file named “\(newFilename)” already exists in this folder."
-            return false
+            return "A file named “\(newFilename)” already exists in this folder."
         }
 
         do {
             try FileManager.default.moveItem(at: doc.url, to: destination)
             try db.rename(id: doc.id, path: destination.standardizedFileURL.path, filename: newFilename)
         } catch {
-            errorMessage = "Could not rename “\(doc.filename)”: \(error.localizedDescription)"
-            return false
+            return "Could not rename the file: \(error.localizedDescription)"
         }
         reload()
+        return nil
+    }
+
+    // MARK: - ISBN / DOI
+
+    /// Saves an ISBN typed in the detail panel. Empty clears it. Returns false if invalid.
+    @discardableResult
+    func setISBN(_ text: String, for doc: Document) -> Bool {
+        guard let db else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var value = ""
+        if !trimmed.isEmpty {
+            guard let isbn = IdentifierExtractor.normalizeISBN(trimmed) else {
+                errorMessage = "“\(trimmed)” is not a valid ISBN. Please check the digits — the last one is a check digit."
+                return false
+            }
+            value = isbn
+        }
+        do { try db.setISBN(value, fileKey: doc.fileKey) } catch { errorMessage = error.localizedDescription; return false }
+        reload()
         return true
+    }
+
+    /// Saves a DOI typed in the detail panel (a doi.org link is accepted too). Empty clears it.
+    @discardableResult
+    func setDOI(_ text: String, for doc: Document) -> Bool {
+        guard let db else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var value = ""
+        if !trimmed.isEmpty {
+            guard let doi = IdentifierExtractor.normalizeDOI(trimmed) else {
+                errorMessage = "“\(trimmed)” doesn't look like a DOI. A DOI starts with “10.”, e.g. 10.1038/nature12373."
+                return false
+            }
+            value = doi
+        }
+        do { try db.setDOI(value, fileKey: doc.fileKey) } catch { errorMessage = error.localizedDescription; return false }
+        reload()
+        return true
+    }
+
+    /// Runs detection again for one PDF; found values replace the current ones.
+    func redetectIdentifiers(for doc: Document) {
+        guard let db else { return }
+        let url = doc.url
+        let fileKey = doc.fileKey
+        let model = self
+        Task.detached(priority: .userInitiated) {
+            let ids = IdentifierExtractor.extract(from: url)
+            try? db.replaceIdentifiers(ids, fileKey: fileKey)
+            await model.reload()
+        }
     }
 
     // MARK: - Deleting
