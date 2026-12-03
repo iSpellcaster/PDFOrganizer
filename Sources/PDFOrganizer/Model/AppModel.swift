@@ -537,6 +537,49 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    // MARK: - Edit info (title, author, year)
+
+    /// Saves the "Edit Info" dialog. Title and author are written into the PDF file (only if they
+    /// changed); the year is stored in the library. Returns nil on success, otherwise a message.
+    func saveInfo(for doc: Document, title: String, author: String, year: Int?) async -> String? {
+        guard let db else { return "No library is open." }
+        let newTitle = Self.nonEmpty(title)
+        let newAuthor = Self.nonEmpty(author)
+
+        // The dialog starts with the displayed title (which may be the file name), so only
+        // a real change counts.
+        let titleChanged = (newTitle ?? "") != doc.displayTitle && !(newTitle == nil && doc.title == nil)
+        let authorChanged = newAuthor != doc.author
+        var fileKey = doc.fileKey
+
+        if titleChanged || authorChanged {
+            let url = doc.url
+            let titleToWrite = titleChanged ? newTitle : doc.title
+            let authorToWrite = authorChanged ? newAuthor : doc.author
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try PDFMetadataWriter.write(title: titleToWrite, author: authorToWrite, to: url)
+                }.value
+                try db.updateAfterMetadataWrite(id: doc.id, oldFileKey: doc.fileKey, result: result,
+                                                title: titleToWrite, author: authorToWrite)
+                fileKey = result.fileKey
+            } catch {
+                return "Couldn't save the info into the PDF: \(error.localizedDescription)"
+            }
+        }
+
+        if year != doc.year {
+            do { try db.setYear(year, fileKey: fileKey) } catch { return error.localizedDescription }
+        }
+        reload()
+        return nil
+    }
+
+    private static func nonEmpty(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     // MARK: - ISBN / DOI
 
     /// Saves an ISBN typed in the detail panel. Empty clears it. Returns false if invalid.

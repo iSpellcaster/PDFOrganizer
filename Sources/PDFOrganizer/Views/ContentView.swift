@@ -87,6 +87,10 @@ struct ContentView: View {
             if let doc = model.document(id) {
                 RenameFileSheet(doc: doc)
             }
+        case .editInfo(let id):
+            if let doc = model.document(id) {
+                EditInfoSheet(doc: doc)
+            }
         }
     }
 }

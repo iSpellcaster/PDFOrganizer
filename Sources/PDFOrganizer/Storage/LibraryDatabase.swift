@@ -95,6 +95,40 @@ final class LibraryDatabase: @unchecked Sendable {
         if !docMetaColumns.contains("identifiersChecked") {
             try db.execute("ALTER TABLE docMeta ADD COLUMN identifiersChecked INTEGER NOT NULL DEFAULT 0")
         }
+        if !docMetaColumns.contains("year") {
+            try db.execute("ALTER TABLE docMeta ADD COLUMN year INTEGER")
+        }
+    }
+
+    // MARK: - Edited info (title, author, year)
+
+    /// After the app rewrote a PDF's info, its content fingerprint changed: copy the per-file
+    /// data (rating, cover, ISBN/DOI, year, date added) to the new fingerprint and store the new
+    /// size/date, so the next scan sees the file as unchanged.
+    func updateAfterMetadataWrite(id: Int64, oldFileKey: String, result: PDFMetadataWriter.Result,
+                                  title: String?, author: String?) throws {
+        try db.transaction {
+            if result.fileKey != oldFileKey {
+                try db.run("""
+                INSERT OR REPLACE INTO docMeta(fileKey, rating, coverPage, addedAt, isbn, doi, identifiersChecked, year)
+                SELECT ?, rating, coverPage, addedAt, isbn, doi, identifiersChecked, year FROM docMeta WHERE fileKey = ?
+                """, [.text(result.fileKey), .text(oldFileKey)])
+            }
+            try db.run("""
+            UPDATE document SET fileKey = ?, fileSize = ?, modifiedAt = ?, title = ?, author = ? WHERE id = ?
+            """, [.text(result.fileKey), .int(result.fileSize), .double(result.modifiedAt),
+                  optional(title), optional(author), .int(id)])
+            try db.run("UPDATE documentFTS SET title = ?, author = ? WHERE rowid = ?",
+                       [.text(title ?? ""), .text(author ?? ""), .int(id)])
+        }
+    }
+
+    /// The publication year has no standard field in a PDF, so it lives in the library (by content).
+    func setYear(_ year: Int?, fileKey: String) throws {
+        try db.run("""
+        INSERT INTO docMeta(fileKey, year, addedAt) VALUES (?, ?, ?)
+        ON CONFLICT(fileKey) DO UPDATE SET year = excluded.year
+        """, [.text(fileKey), year.map { SQLValue.int(Int64($0)) } ?? SQLValue.null, .double(Date().timeIntervalSince1970)])
     }
 
     // MARK: - ISBN / DOI
@@ -235,7 +269,8 @@ final class LibraryDatabase: @unchecked Sendable {
         var columns = """
         SELECT d.id, d.fileKey, d.path, d.filename, d.title, d.author, d.pageCount, d.fileSize,
                COALESCE(m.addedAt, 0) AS addedAt, COALESCE(m.rating, 0) AS rating, COALESCE(m.coverPage, 0) AS coverPage,
-               m.isbn AS isbn, m.doi AS doi, COALESCE(m.identifiersChecked, 0) AS identifiersChecked
+               m.isbn AS isbn, m.doi AS doi, COALESCE(m.identifiersChecked, 0) AS identifiersChecked,
+               m.year AS year
         """
         var from = " FROM document d LEFT JOIN docMeta m ON m.fileKey = d.fileKey"
         var conditions: [String] = []
@@ -292,7 +327,8 @@ final class LibraryDatabase: @unchecked Sendable {
                 snippet: row.string("snippet"),
                 isbn: row.string("isbn").flatMap { $0.isEmpty ? nil : $0 },
                 doi: row.string("doi").flatMap { $0.isEmpty ? nil : $0 },
-                identifiersChecked: row.int("identifiersChecked") != 0
+                identifiersChecked: row.int("identifiersChecked") != 0,
+                year: row.string("year").flatMap { Int($0) }
             )
         }
     }

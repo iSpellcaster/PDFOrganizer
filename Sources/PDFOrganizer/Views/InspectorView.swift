@@ -36,6 +36,15 @@ struct SingleDocumentInspector: View {
     @EnvironmentObject private var model: AppModel
     let doc: Document
 
+    /// "2019 · 320 pages · 12.4 MB"
+    private var infoLine: String {
+        var parts: [String] = []
+        if let year = doc.year { parts.append(String(year)) }
+        parts.append("\(doc.pageCount) pages")
+        parts.append(ByteCountFormatter.string(fromByteCount: doc.fileSize, countStyle: .file))
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -54,13 +63,23 @@ struct SingleDocumentInspector: View {
                 .frame(maxWidth: .infinity)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(doc.displayTitle)
-                        .font(.title3.weight(.semibold))
-                        .textSelection(.enabled)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(doc.displayTitle)
+                            .font(.title3.weight(.semibold))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            model.activeSheet = .editInfo(doc.id)
+                        } label: {
+                            Image(systemName: "pencil")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Edit title, author and publication year")
+                    }
                     if let author = doc.author {
                         Text(author).foregroundStyle(.secondary)
                     }
-                    Text("\(doc.pageCount) pages · \(ByteCountFormatter.string(fromByteCount: doc.fileSize, countStyle: .file))")
+                    Text(infoLine)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -153,6 +172,108 @@ struct SingleDocumentInspector: View {
                 .help("Move this PDF to the Trash (⌘⌫)")
             }
             .padding(16)
+        }
+    }
+}
+
+/// "Edit Info" dialog: title and author go into the PDF file, the year into the library.
+struct EditInfoSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let doc: Document
+
+    @State private var title = ""
+    @State private var author = ""
+    @State private var yearText = ""
+    @State private var errorText: String?
+    @State private var isSaving = false
+
+    private static let maxYear = Calendar.current.component(.year, from: Date()) + 1
+
+    /// nil = empty; .some(nil) = invalid
+    private var parsedYear: Int?? {
+        let trimmed = yearText.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return .some(nil) }
+        guard trimmed.count == 4, let year = Int(trimmed), (1000...Self.maxYear).contains(year) else { return nil }
+        return .some(year)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Edit Info").font(.headline)
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    Text("Title").gridColumnAlignment(.trailing)
+                    TextField("Title", text: $title)
+                }
+                GridRow {
+                    Text("Author(s)")
+                    TextField("e.g. Jane Doe; John Smith", text: $author)
+                }
+                GridRow {
+                    Text("Year")
+                    HStack {
+                        TextField("e.g. 2019", text: $yearText)
+                            .frame(width: 80)
+                        if parsedYear == nil {
+                            Text("Enter a 4-digit year")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .disabled(isSaving)
+
+            Text("Title and author are saved into the PDF file itself, so other apps (e.g. Preview) see them too. PDFs have no standard field for the publication year, so the year is stored in this library.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let errorText {
+                Text(errorText)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                if isSaving {
+                    ProgressView().controlSize(.small)
+                    Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
+                Button("OK", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isSaving || parsedYear == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .interactiveDismissDisabled(isSaving)
+        .onAppear {
+            title = doc.displayTitle
+            author = doc.author ?? ""
+            yearText = doc.year.map(String.init) ?? ""
+        }
+    }
+
+    private func save() {
+        guard let year = parsedYear else { return }
+        isSaving = true
+        errorText = nil
+        Task { @MainActor in
+            if let message = await model.saveInfo(for: doc, title: title, author: author, year: year) {
+                errorText = message
+                isSaving = false
+            } else {
+                dismiss()
+            }
         }
     }
 }

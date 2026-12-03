@@ -50,6 +50,8 @@ struct Document: Identifiable, Hashable {
     var doi: String? = nil
     /// Whether automatic ISBN/DOI detection has run for this file.
     var identifiersChecked = false
+    /// Publication year (stored in the library; PDFs have no standard field for it).
+    var year: Int? = nil
 
     var url: URL { URL(fileURLWithPath: path) }
 
@@ -136,6 +138,7 @@ enum ActiveSheet: Identifiable {
     case renameTag(String)
     case newTag
     case renameFile(Int64)
+    case editInfo(Int64)
 
     var id: String {
         switch self {
@@ -148,6 +151,7 @@ enum ActiveSheet: Identifiable {
         case .renameTag(let tag): return "renameTag-\(tag)"
         case .newTag: return "newTag"
         case .renameFile(let id): return "renameFile-\(id)"
+        case .editInfo(let id): return "editInfo-\(id)"
         }
     }
 }
